@@ -1,18 +1,29 @@
+import threading
 import time
 import requests
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 API = "https://mempool.space/api"
 
+_backoff_lock = threading.Lock()
+_backoff_seconds = 2
+
 
 def api_get(path):
+    global _backoff_seconds
     while True:
         resp = requests.get(f"{API}{path}")
         if resp.status_code == 429:
-            print(f"  rate limited, waiting 2s... ({path})")
-            time.sleep(2)
+            with _backoff_lock:
+                wait = _backoff_seconds
+                _backoff_seconds = min(_backoff_seconds * 2, 60)
+            print(f"  rate limited, waiting {wait}s... ({path})")
+            time.sleep(wait)
             continue
+        with _backoff_lock:
+            _backoff_seconds = 2
         resp.raise_for_status()
         return resp
 
@@ -25,6 +36,7 @@ TIMEZONE = "CET" # "UTC", "CET" , "EST", "GMT", full list: https://en.wikipedia.
 KNOW_TIMEZONE = False  # False = TIMEZONE above is ignored, START/END are widened to cover every real-world UTC offset (-12 to +14)
 AMOUNT_BTC = 0.29973021
 TOLERANCE_BTC = 0.0000001  # +/- this many BTC
+THREADS = 3  # concurrent page requests per block — crank this up to stress-test the rate limit
 # ---------------------
 
 if START_BLOCK is None and START is None:
@@ -99,13 +111,18 @@ for height in range(start_height, end_height + 1):
     tx_count = api_get(f"/block/{block_hash}").json()["tx_count"]
     print(f"block {height}: {tx_count} txs")
 
+    indices = list(range(0, tx_count, 25))
+    pages = {}
+    with ThreadPoolExecutor(max_workers=THREADS) as executor:
+        futures = {executor.submit(api_get, f"/block/{block_hash}/txs/{i}"): i for i in indices}
+        for future in as_completed(futures):
+            i = futures[future]
+            pages[i] = future.result().json()
+            print(f"  fetched {len(pages) * 25}/{tx_count}")
+
     txs = []
-    start_index = 0
-    while start_index < tx_count:
-        page = api_get(f"/block/{block_hash}/txs/{start_index}").json()
-        txs.extend(page)
-        start_index += len(page)
-        print(f"  fetched {start_index}/{tx_count}")
+    for i in indices:
+        txs.extend(pages[i])
 
     for tx in txs:
         for vout in tx.get("vout", []):
