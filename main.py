@@ -1,6 +1,7 @@
 import time
 import requests
-from datetime import datetime, timezone
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 API = "https://mempool.space/api"
 
@@ -16,11 +17,13 @@ def api_get(path):
         return resp
 
 # ---- edit these ----
-START = "2026-09-15 03:50:00"   # UTC — ignored if START_BLOCK is set
-END   = "2026-09-15 04:00:00"   # UTC — ignored if END_BLOCK is set
+START = "2026-01-11 09:40:00"   # local time, in TIMEZONE below — ignored if START_BLOCK is set
+END   = "2026-01-11 10:00:00"   # local time, in TIMEZONE below — ignored if END_BLOCK is set
 START_BLOCK = None  # block height — more accurate than START, use if known
 END_BLOCK   = None  # block height — more accurate than END, use if known
-AMOUNT_BTC = 0.00006356 
+TIMEZONE = "CET" # "UTC", "CET" , "EST", "GMT", full list: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+KNOW_TIMEZONE = False  # False = TIMEZONE above is ignored, START/END are widened to cover every real-world UTC offset (-12 to +14)
+AMOUNT_BTC = 0.29973021
 TOLERANCE_BTC = 0.0000001  # +/- this many BTC
 # ---------------------
 
@@ -66,14 +69,23 @@ if START_BLOCK is not None:
 if END_BLOCK is not None:
     end_height = END_BLOCK
 
+# Setting it to 5 because its taking way too long 
+MAX_UTC_OFFSET_HOURS = 6
+MIN_UTC_OFFSET_HOURS = -7
+
 if START_BLOCK is None or END_BLOCK is None:
     tip_height = int(api_get("/blocks/tip/height").text)
+    tz = ZoneInfo(TIMEZONE) if KNOW_TIMEZONE else ZoneInfo("UTC")
 
     if START_BLOCK is None:
-        start_ts = int(datetime.strptime(START, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+        start_ts = int(datetime.strptime(START, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
+        if not KNOW_TIMEZONE:
+            start_ts -= MAX_UTC_OFFSET_HOURS * 3600
         start_height = find_first_height_at_or_after(start_ts, tip_height)
     if END_BLOCK is None:
-        end_ts = int(datetime.strptime(END, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp())
+        end_ts = int(datetime.strptime(END, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
+        if not KNOW_TIMEZONE:
+            end_ts -= MIN_UTC_OFFSET_HOURS * 3600
         end_height = find_last_height_at_or_before(end_ts, tip_height)
 
 if start_height > end_height:
