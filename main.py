@@ -129,6 +129,27 @@ def find_last_height_at_or_before(target_ts, tip_height):
     return lo
 
 
+def resolve_start_ts(start_str, timezone_name, know_timezone):
+    """Parse a "YYYY-MM-DD HH:MM:SS" local time into a unix timestamp,
+    widening backwards across every plausible UTC offset if the timezone
+    isn't known. Shared by __main__ below and telegram_bot.py so the
+    widening logic only lives in one place."""
+    tz = ZoneInfo(timezone_name) if know_timezone else ZoneInfo("UTC")
+    ts = int(datetime.strptime(start_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
+    if not know_timezone:
+        ts -= MAX_UTC_OFFSET_HOURS * 3600
+    return ts
+
+
+def resolve_end_ts(end_str, timezone_name, know_timezone):
+    """Same as resolve_start_ts, but widens forwards for the end of the window."""
+    tz = ZoneInfo(timezone_name) if know_timezone else ZoneInfo("UTC")
+    ts = int(datetime.strptime(end_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
+    if not know_timezone:
+        ts -= MIN_UTC_OFFSET_HOURS * 3600
+    return ts
+
+
 # =====================================================================
 # SQLite cache for REST-scanned block outputs.
 #
@@ -435,17 +456,12 @@ if __name__ == "__main__":
 
     if START_BLOCK is None or END_BLOCK is None:
         tip_height = int(api_get("/blocks/tip/height").text)
-        tz = ZoneInfo(TIMEZONE) if KNOW_TIMEZONE else ZoneInfo("UTC")
 
         if START_BLOCK is None:
-            start_ts = int(datetime.strptime(START, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
-            if not KNOW_TIMEZONE:
-                start_ts -= MAX_UTC_OFFSET_HOURS * 3600
+            start_ts = resolve_start_ts(START, TIMEZONE, KNOW_TIMEZONE)
             start_height = find_first_height_at_or_after(start_ts, tip_height)
         if END_BLOCK is None:
-            end_ts = int(datetime.strptime(END, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp())
-            if not KNOW_TIMEZONE:
-                end_ts -= MIN_UTC_OFFSET_HOURS * 3600
+            end_ts = resolve_end_ts(END, TIMEZONE, KNOW_TIMEZONE)
             end_height = find_last_height_at_or_before(end_ts, tip_height)
 
     if start_height > end_height:
