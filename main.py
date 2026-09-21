@@ -42,6 +42,7 @@ _creds_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
 if _creds_path and not os.path.isabs(_creds_path):
     os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), _creds_path)
 
+from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import bigquery
 
 # =====================================================================
@@ -49,13 +50,13 @@ from google.cloud import bigquery
 # When main.py is imported (e.g. by a Telegram bot), none of this is
 # touched - call find_matches(...) directly instead.
 # =====================================================================
-START = "2026-05-10 02:40:00"   # local time, in TIMEZONE below — ignored if START_BLOCK is set
-END   = "2026-09-16 14:50:00"   # local time, in TIMEZONE below — ignored if END_BLOCK is set
+START = "2025-01-10 02:40:00"   # local time, in TIMEZONE below — ignored if START_BLOCK is set
+END   = "2026-02-16 14:50:00"   # local time, in TIMEZONE below — ignored if END_BLOCK is set
 START_BLOCK = None  # block height — more accurate than START, use if known
 END_BLOCK   = None  # block height — more accurate than END, use if known
 TIMEZONE = "CET"  # "UTC", "CET" , "EST", "GMT", full list: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
 KNOW_TIMEZONE = False  # False = TIMEZONE above is ignored, START/END are widened to cover every real-world UTC offset
-AMOUNT_BTC = 0.10123542
+AMOUNT_BTC = 0.06865752
 TOLERANCE_BTC = 0.00000001  # +/- this many BTC
 THREADS = 3  # concurrent page requests per block — crank this up to stress-test the rate limit
 
@@ -315,6 +316,19 @@ def search_rest(start_ts, end_ts, target_sats, tol_sats, conn=None):
 # =====================================================================
 _bq_client = None
 
+# `outputs` turns out to be scanned in full-ish regardless of how narrow the
+# WHERE clause is (confirmed with dry-run queries: an 11-year window scanned
+# ~500GB vs ~0.2GB for 1 hour — filtering helps, but not proportionally).
+# A normal request-sized window costs well under 1GB, so this cap is a
+# safety net against a mistaken/huge window (or abuse) blowing through
+# BigQuery's free tier or running up a bill — it makes the query fail fast
+# with a clear error instead of silently scanning hundreds of GB.
+MAX_BIGQUERY_BYTES_BILLED = 5 * 10**9  # 5 GB per query
+
+
+class SearchWindowTooLargeError(Exception):
+    """Raised when a BigQuery search would scan more than MAX_BIGQUERY_BYTES_BILLED."""
+
 
 def get_bigquery_client():
     global _bq_client
@@ -370,6 +384,7 @@ def search_bigquery(start_ts, end_ts, target_sats, tol_sats):
     # (amount/tolerance/time window) into SQL. `value` is NUMERIC in this
     # table's schema (not INT64), so the bounds are passed as NUMERIC too.
     job_config = bigquery.QueryJobConfig(
+        maximum_bytes_billed=MAX_BIGQUERY_BYTES_BILLED,
         query_parameters=[
             bigquery.ScalarQueryParameter("start_ts", "TIMESTAMP", start_dt),
             bigquery.ScalarQueryParameter("end_ts", "TIMESTAMP", end_dt),
@@ -379,8 +394,23 @@ def search_bigquery(start_ts, end_ts, target_sats, tol_sats):
     )
 
     print(f"[BigQuery] scanning {start_dt.isoformat()} to {end_dt.isoformat()}...")
+    try:
+        result = client.query(query, job_config=job_config).result()
+    except GoogleAPICallError as e:
+        # BigQuery reports this as reason="bytesBilledLimitExceeded" in the
+        # error payload (confirmed live — the exception *class* it comes
+        # wrapped in isn't a stable signal, it was InternalServerError in
+        # testing, not the Forbidden/BadRequest you might expect).
+        reasons = {err.get("reason") for err in (getattr(e, "errors", None) or [])}
+        if "bytesBilledLimitExceeded" not in reasons:
+            raise
+        raise SearchWindowTooLargeError(
+            f"That time window is too large to search (would scan more than "
+            f"{MAX_BIGQUERY_BYTES_BILLED / 1e9:.0f}GB). Narrow the start/end times and try again."
+        ) from e
+
     matches = []
-    for row in client.query(query, job_config=job_config).result():
+    for row in result:
         matches.append(
             {
                 "txid": row["transaction_hash"],
