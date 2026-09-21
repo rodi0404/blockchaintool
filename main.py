@@ -22,6 +22,7 @@ BigQuery access — query/job-user role is enough, the dataset itself is
 public) is read from a local .env file, not hardcoded here.
 """
 
+import json
 import os
 import sqlite3
 import threading
@@ -44,6 +45,7 @@ if _creds_path and not os.path.isabs(_creds_path):
 
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import bigquery
+from google.oauth2 import service_account
 
 # =====================================================================
 # ---- edit these for a standalone run (python main.py) ----
@@ -333,10 +335,17 @@ class SearchWindowTooLargeError(Exception):
 def get_bigquery_client():
     global _bq_client
     if _bq_client is None:
-        # Uses GOOGLE_APPLICATION_CREDENTIALS from the environment for
-        # auth. No interactive login — this is meant to run unattended
-        # behind the Telegram bot.
-        _bq_client = bigquery.Client()
+        # No interactive login — this is meant to run unattended behind the
+        # Telegram bot. On a host where you can't upload a key file, the
+        # whole service-account JSON can be passed as one env var instead;
+        # locally, GOOGLE_APPLICATION_CREDENTIALS (a file path) is used.
+        creds_json = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+        if creds_json:
+            info = json.loads(creds_json)
+            credentials = service_account.Credentials.from_service_account_info(info)
+            _bq_client = bigquery.Client(credentials=credentials, project=info["project_id"])
+        else:
+            _bq_client = bigquery.Client()
     return _bq_client
 
 

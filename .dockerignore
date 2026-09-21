@@ -1,0 +1,9 @@
+.git
+.env
+keys/
+*.json
+__pycache__/
+*.pyc
+*.sqlite3
+btc_scanner.py
+test.py
