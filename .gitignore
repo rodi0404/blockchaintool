@@ -3,4 +3,4 @@ keys/
 .env
 __pycache__/
 *.pyc
-rest_cache.sqlite3
+*.sqlite3

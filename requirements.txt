@@ -1,4 +1,3 @@
-requests
 google-cloud-bigquery
 python-dotenv
 tzdata
